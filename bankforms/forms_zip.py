@@ -3,7 +3,7 @@ import html, io, json, re, zipfile
 from pathlib import Path
 from docx import Document
 from docx.table import Table
-from . import core, legacy_rtf, sql_box
+from . import core, legacy_rtf, sql_box, pages
 
 INBOX = Path(__file__).parents[1] / "storage" / "inbox"
 
@@ -39,13 +39,16 @@ def load(data: bytes, filename: str = "forms.zip") -> tuple[int, list[str]]:
             if info.is_dir() or path.suffix.lower() not in (".rtf", ".docx", ".txt", ".html", ".htm"):
                 continue
             try:
-                if info.file_size > 5_000_000:
+                if info.file_size > 200_000_000:
                     raise ValueError("too big")
                 name = re.sub(r"[^\w -]", "_", path.stem)[:80]
                 n = 2
-                while (INBOX / f"{name}.html").exists():
+                while (INBOX / f"{name}.html").exists() or pages.find(name):
                     name, n = f"{name.rsplit('_v', 1)[0]}_v{n}", n + 1
-                done += keep(name, core.clean(to_html(path.name, z.read(info))), seen)
+                raw = z.read(info)
+                body = core.clean(to_html(path.name, raw))
+                pages.keep(name, path.suffix, raw)
+                done += keep(name, body, seen)
             except Exception:
                 bad.append(info.filename)
     return done, bad
@@ -114,18 +117,19 @@ def ingest(files: list[tuple[str, bytes]]):
     def one(name: str, data: bytes):
         path = Path(name)
         ext = path.suffix.lower()
-        if len(data) > 5_000_000:
+        if len(data) > 200_000_000:
             raise ValueError("too big")
         if ext == ".zip":
             with zipfile.ZipFile(io.BytesIO(data)) as z:
                 for info in z.infolist()[:3000]:
-                    if not info.is_dir() and info.file_size <= 5_000_000 and not info.filename.lower().endswith(".zip"):
+                    if not info.is_dir() and info.file_size <= 200_000_000 and not info.filename.lower().endswith(".zip"):
                         one(info.filename, z.read(info))
         elif ext == ".csv":
             tables.append(sql_box.add_csv(path.stem, data))
         elif ext in (".rtf", ".docx", ".txt", ".html", ".htm"):
             stem = "__".join(re.sub(r"[^\w -]", "_", x) for x in path.with_suffix("").parts)[-80:]
             body = core.clean(to_html(path.name, data))
+            pages.keep(stem, ext, data)
             keep(stem, body, seen)
             fields = auto_index(body)[1]
             records.append({"file": stem, **{f.name: f.default for f in fields if f.kind != "table"}})
@@ -178,6 +182,19 @@ def remember(records: list[dict]) -> int:
     Returns how many old values were replaced by different ones."""
     people = {str(p["id"]): p for p in sql_box.read_all("persons")}
     changed = 0
+    match = ("Հաշվեհամար", "Հաճախորդ")
+    order = {key: i for i, key in enumerate(people)}
+    known, highest = {}, 0
+    def index(key):
+        nonlocal highest
+        p = people[key]
+        if p.get(NO):
+            highest = max(highest, int(p[NO]))
+            for column in match:
+                if p.get(column):
+                    known.setdefault((column, p[column]), set()).add(key)
+    for key in people:
+        index(key)
     for raw in records:
         kind = kind_of(raw.get("file", ""))
         r = {canon(k): str(v).strip() for k, v in raw.items() if k != "file" and v not in (None, "")}
@@ -186,16 +203,21 @@ def remember(records: list[dict]) -> int:
             r.setdefault("Հաճախորդ", full)
         given = re.search(r"\d+", r.pop("id", "") or r.pop(NO, ""))
         number = f"{int(given[0]):010d}" if given else None
-        for column in ("Հաշվեհամար", "Հաճախորդ"):
+        for column in match:
             if number is None and r.get(column):
-                number = next((p[NO] for p in people.values() if p.get(NO) and p.get(column) == r[column]), None)
+                owners = known.get((column, r[column]))
+                number = people[min(owners, key=order.get)][NO] if owners else None
         if number is None:
             if not (r.get("Հաճախորդ") or r.get("Հաշվեհամար")):
                 continue
-            number = f"{max((int(p[NO]) for p in people.values() if p.get(NO)), default=0) + 1:010d}"
+            number = f"{highest + 1:010d}"
         person = people.setdefault(kind + number, {"id": kind + number, NO: number})
+        order.setdefault(kind + number, len(order))
+        for column in match:
+            known.get((column, person.get(column)), set()).discard(kind + number)
         changed += sum(1 for k, v in r.items() if person.get(k) not in (None, "", v))
         person.update(r)
+        index(kind + number)
     sql_box.upsert("persons", sorted(people.values(), key=lambda p: (str(p.get(NO)), p["id"])), key="id")
     return changed
 

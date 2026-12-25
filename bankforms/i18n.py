@@ -2,6 +2,7 @@
 import streamlit as st
 
 EN = {
+    "Բնօրինակներ": "Originals",
     "Թողարկել փաստաթուղթը": "Issue document",
     "Թողարկվեց՝ ": "Issued: ",
     "Թողարկված փաստաթղթեր": "Issued documents",

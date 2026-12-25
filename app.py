@@ -5,7 +5,7 @@ import re
 import time
 import streamlit as st
 import streamlit.components.v1 as components
-from bankforms import core, exports, forms_zip, history, logic, sql_box
+from bankforms import core, exports, forms_zip, history, logic, pages, sql_box
 from bankforms.i18n import tr
 
 st.set_page_config(page_title=tr("Ձևաթղթերի կառուցիչ"), layout="wide")
@@ -186,7 +186,7 @@ with st.sidebar:
             (core.STORE / f"{pick}.json").unlink(missing_ok=True)
             st.rerun()
 
-design, preview, data = st.tabs([tr("Կառուցում"), tr("Նախադիտում"), tr("Տվյալներ / SQL")])
+design, preview, data, originals = st.tabs([tr("Կառուցում"), tr("Նախադիտում"), tr("Տվյալներ / SQL"), tr("Բնօրինակներ")])
 
 with design:
     a, b = st.columns([3, 1], vertical_alignment="bottom")
@@ -422,3 +422,19 @@ with data:
     st.divider()
     sure = st.checkbox(tr("Այո, ուզում եմ ջնջել հավաքած տվյալները (պահված ձևանմուշները կմնան)"), key="sure")
     st.button(tr("Մաքրել տվյալների բազան"), disabled=not sure, on_click=clear_data)
+with originals:
+    if pages.names():
+        name = st.selectbox(tr("Ընտրեք փաստաթուղթը"), pages.names(), key="original")
+        left, right = st.columns(2)
+        try:
+            import pypdfium2
+            doc = pypdfium2.PdfDocument(pages.to_pdf(name))
+            number = left.number_input(f"1 - {len(doc)}", 1, len(doc), 1, key="page_" + name)
+            left.image(doc[number - 1].render(scale=1.6).to_pil(), width="stretch")
+        except Exception as e:
+            left.error(str(e))
+        kept = next((k for k, same in forms_zip.counts().items() if name in same), name)
+        version = forms_zip.INBOX / (kept + ".html")
+        if version.exists():
+            with right.container(height=800):
+                st.html(version.read_text(encoding="utf-8"))
